@@ -8,6 +8,7 @@ import { rememberCourse } from './course-progress.js';
 import { logsView, submitLogs } from './logs.js';
 import { invitationsView, loadInvitations, invitationFormIds, submitInvitations, invitationAction } from './invitations.js';
 import { WEBUI_VERSION } from './version.js';
+import { createCaptchaPointerQueue } from './captcha-input.js';
 import { canSelectStudyUnit, hasSelectedLockedChapter, toggleStudyPick } from './study-selection.js';
 
 const $ = (selector) => document.querySelector(selector);
@@ -303,7 +304,7 @@ function closeModal() {
   clearTimeout(challengeTimer);
   clearInterval(captchaTimer);
   stopCaptchaLive();
-  captchaPointerQueue = Promise.resolve();
+  captchaPointerQueue.reset();
   state.modal = null;
   state.captchaGeo = null;
   state.captchaDrag = null;
@@ -318,8 +319,14 @@ function captchaHint(message) {
 }
 
 let captchaLiveTimer;
-let captchaPointerQueue = Promise.resolve();
+let captchaLivePending = false;
 let captchaLastMove = 0;
+let captchaPointerQueue = createCaptchaPointerQueue(async (action) => {
+  const modal = state.modal;
+  if (!modal || !['captcha', 'captcha-test'].includes(modal.kind)) return;
+  const test = modal.kind === 'captcha-test';
+  return api(captchaEndpoint(test, modal.id, true), { method: 'POST', body: action });
+}, (error) => captchaHint(error.message || '验证码操作失败，请重试。'));
 
 function captchaEndpoint(test, id, input = false) {
   return test
@@ -350,15 +357,7 @@ function drawCaptcha(challenge) {
 function queueCaptchaPointer(action) {
   const modal = state.modal;
   if (!modal || !['captcha', 'captcha-test'].includes(modal.kind)) return;
-  const test = modal.kind === 'captcha-test';
-  const path = captchaEndpoint(test, modal.id, true);
-  captchaPointerQueue = captchaPointerQueue.then(() => {
-    const current = state.modal;
-    if (!current || current.kind !== modal.kind || current.id !== modal.id) return;
-    return api(path, { method: 'POST', body: action });
-  }).catch((error) => {
-    captchaHint(error.message || '验证码操作失败，请重试。');
-  });
+  captchaPointerQueue.push(action);
 }
 
 function stopCaptchaLive() {
@@ -375,6 +374,8 @@ function startCaptchaLive(test, id, generation) {
 }
 
 async function liveCaptchaFrame(test, id, generation) {
+  if (captchaLivePending) return;
+  captchaLivePending = true;
   try {
     const challenge = await api(captchaEndpoint(test, id));
     if (!state.captchaDragging || generation !== captchaSession) return;
@@ -382,6 +383,9 @@ async function liveCaptchaFrame(test, id, generation) {
     if (!modal || (test ? modal.kind !== 'captcha-test' : modal.kind !== 'captcha' || modal.id !== id)) return;
     if (challenge.state === 'ready') drawCaptcha(challenge);
   } catch { /* A frame can race with the popup closing. */ }
+  finally {
+    captchaLivePending = false;
+  }
 }
 
 async function refreshCaptcha(id, generation) {
@@ -495,7 +499,7 @@ async function openCaptchaTest() {
   const generation = ++captchaSession;
   clearInterval(captchaTimer);
   stopCaptchaLive();
-  captchaPointerQueue = Promise.resolve();
+  captchaPointerQueue.reset();
   state.captchaGeo = null;
   state.captchaDrag = null;
   state.captchaDragging = false;
@@ -518,7 +522,7 @@ async function openCaptcha(id) {
   const generation = ++captchaSession;
   clearInterval(captchaTimer);
   stopCaptchaLive();
-  captchaPointerQueue = Promise.resolve();
+  captchaPointerQueue.reset();
   state.captchaGeo = null;
   state.captchaDrag = null;
   state.captchaDragging = false;
